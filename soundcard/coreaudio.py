@@ -344,27 +344,42 @@ class _CoreAudio:
 
     @classmethod
     def create_loopback_device(cls, processes=None):
+        # Cast objc_msgSend to specify the input type
+        msgSend = _ffi.cast("id(*)(id, SEL)", _objc.objc_msgSend)
+        msgSend_int = _ffi.cast("id(*)(id, SEL, int)", _objc.objc_msgSend)
+        msgSend_bool = _ffi.cast("id(*)(id, SEL, bool)", _objc.objc_msgSend)
+        msgSend_object = _ffi.cast("id(*)(id, SEL, id)", _objc.objc_msgSend)
+        msgSend_object_ptr = _ffi.cast("id(*)(id, SEL, id, void*)", _objc.objc_msgSend)
+        msgSend_CFString = _ffi.cast("id(*)(id, SEL, CFStringRef)", _objc.objc_msgSend)
+
+        # Common selectors
+        sel_alloc = _objc.sel_registerName(b"alloc")
+        sel_init = _objc.sel_registerName(b"init")
+        sel_release = _objc.sel_registerName(b"release")
+        sel_autorelease = _objc.sel_registerName(b"autorelease")
+
         # Should avoid leaking memory when using objc
         NSAutoreleasePool = _objc.objc_getClass(b"NSAutoreleasePool")
-        pool = _objc.objc_msgSend(NSAutoreleasePool, _objc.sel_registerName(b"alloc"))
-        pool = _objc.objc_msgSend(pool, _objc.sel_registerName(b"init"))
+        pool = msgSend(NSAutoreleasePool, sel_alloc)
+        pool = msgSend(pool, sel_init)
 
         # Initialize variables equivalent to obj-c @YES ans @NO
         NSNumber = _objc.objc_getClass(b"NSNumber")
-        YES = _objc.objc_msgSend(NSNumber, _objc.sel_registerName(b"numberWithBool:"), _ffi.cast("bool", True))
-        NO = _objc.objc_msgSend(NSNumber, _objc.sel_registerName(b"numberWithBool:"), _ffi.cast("bool", False))
+        YES = msgSend_int(NSNumber, _objc.sel_registerName(b"numberWithBool:"), _ffi.cast("bool", True))
+        NO = msgSend_int(NSNumber, _objc.sel_registerName(b"numberWithBool:"), _ffi.cast("bool", False))
 
         # Initialize processes array. Empty if no processes are specified
         NSArray = _objc.objc_getClass(b"NSArray")
-        processes_array = _objc.objc_msgSend(NSArray, _objc.sel_registerName(b"array"))
+        NSMutableArray = _objc.objc_getClass(b"NSMutableArray")
+        processes_array = msgSend(NSMutableArray, _objc.sel_registerName(b"array"))
 
         #Initialize Tap options. By default record all system audio
         CATapDescription = _objc.objc_getClass(b"CATapDescription")
-        tap_desc = _objc.objc_msgSend(CATapDescription, _objc.sel_registerName(b"alloc"))
-        tap_desc = _objc.objc_msgSend(tap_desc, _objc.sel_registerName(b"initStereoGlobalTapButExcludeProcesses:"), processes_array)
-        _objc.objc_msgSend(tap_desc, _objc.sel_registerName(b"autorelease"))
-        _objc.objc_msgSend(tap_desc, _objc.sel_registerName(b"setMuteBehavior:"), _ffi.cast("int", 0))
-        _objc.objc_msgSend(tap_desc, _objc.sel_registerName(b"setPrivate:"), _ffi.cast("bool", True))
+        tap_desc = msgSend(CATapDescription, sel_alloc)
+        tap_desc = msgSend_object(tap_desc, _objc.sel_registerName(b"initStereoGlobalTapButExcludeProcesses:"), processes_array)
+        tap_desc = msgSend(tap_desc, sel_autorelease)
+        msgSend_int(tap_desc, _objc.sel_registerName(b"setMuteBehavior:"), _ffi.cast("int", 0))
+        msgSend_bool(tap_desc, _objc.sel_registerName(b"setPrivate:"), _ffi.cast("bool", True))
 
         device_name = "SystemAudioRecorder"
         valid_pids = set()
@@ -393,29 +408,29 @@ class _CoreAudio:
                 processes_str += f"_{pid}"
                 valid_pids.add(pid)
 
-                processes_array = _objc.objc_msgSend(
-                    processes_array, _objc.sel_registerName(b"arrayByAddingObject:"),
-                    _objc.objc_msgSend(NSNumber, _objc.sel_registerName(b"numberWithInt:"), _ffi.cast("int", audio_obj_id[0]))
+                msgSend_object(
+                    processes_array, _objc.sel_registerName(b"addObject:"),
+                    msgSend_int(NSNumber, _objc.sel_registerName(b"numberWithInt:"), _ffi.cast("int", audio_obj_id[0]))
                 )
 
             if not valid_pids:
                 print(f"Failed to create loopback device: no valid AudioObject found for processes {processes}")
-                _objc.objc_msgSend(pool, _objc.sel_registerName(b"release"))
+                msgSend(pool, sel_release)
                 return None
 
             device_name += processes_str
 
-            _objc.objc_msgSend(tap_desc, _objc.sel_registerName(b"setName:"), cls.str_to_CFString("ProcessesTap{}".format(processes_str)))
-            _objc.objc_msgSend(tap_desc, _objc.sel_registerName(b"setExclusive:"), _ffi.cast("bool", False))
-            _objc.objc_msgSend(tap_desc, _objc.sel_registerName(b"setProcesses:"), processes_array)
+            msgSend_CFString(tap_desc, _objc.sel_registerName(b"setName:"), cls.str_to_CFString("ProcessesTap{}".format(processes_str)))
+            msgSend_bool(tap_desc, _objc.sel_registerName(b"setExclusive:"), _ffi.cast("bool", False))
+            msgSend_object(tap_desc, _objc.sel_registerName(b"setProcesses:"), processes_array)
         else:
-            _objc.objc_msgSend(tap_desc, _objc.sel_registerName(b"setName:"), cls.str_to_CFString("GlobalTap"))
-            _objc.objc_msgSend(tap_desc, _objc.sel_registerName(b"setExclusive:"), _ffi.cast("bool", True))
+            msgSend_CFString(tap_desc, _objc.sel_registerName(b"setName:"), cls.str_to_CFString("GlobalTap"))
+            msgSend_bool(tap_desc, _objc.sel_registerName(b"setExclusive:"), _ffi.cast("bool", True))
 
         for device_id, info in cls.loopback_devices.items():
             if info["processes"] == valid_pids:
                 print("Device already exists.")
-                _objc.objc_msgSend(pool, _objc.sel_registerName(b"release"))
+                msgSend(pool, sel_release)
                 return device_id
 
         tap_id = _ffi.new("UInt32*")
@@ -423,19 +438,19 @@ class _CoreAudio:
 
         assert status == 0, "AudioHardwareCreateProcessTap failed with status: {}".format(status)
 
-        tap_uid = _objc.objc_msgSend(tap_desc, _objc.sel_registerName(b"UUID"))
-        tap_uid_string = _objc.objc_msgSend(tap_uid, _objc.sel_registerName(b"UUIDString"))
+        tap_uid = msgSend(tap_desc, _objc.sel_registerName(b"UUID"))
+        tap_uid_string = msgSend(tap_uid, _objc.sel_registerName(b"UUIDString"))
 
         tap_dict = _ca.CFDictionaryCreateMutable(_ffi.NULL, 0, _ffi.NULL, _ffi.NULL)
         _ca.CFDictionaryAddValue(tap_dict, cls.kAudioSubTapUIDKey, tap_uid_string)
         _ca.CFDictionaryAddValue(tap_dict, cls.kAudioSubTapDriftCompensationKey, YES)
 
-        taps = _objc.objc_msgSend(NSArray, _objc.sel_registerName(b"arrayWithObjects:"), tap_dict, _ffi.NULL)
+        taps = msgSend_object_ptr(NSArray, _objc.sel_registerName(b"arrayWithObjects:"), tap_dict, _ffi.NULL)
 
         # Generate UUID for Aggregate device to avoid conflicts
         NSUUID = _objc.objc_getClass(b"NSUUID")
-        uuid_str = _objc.objc_msgSend(NSUUID, _objc.sel_registerName(b"UUID"))
-        uuid_str = _objc.objc_msgSend(uuid_str, _objc.sel_registerName(b"UUIDString"))
+        uuid_str = msgSend(NSUUID, _objc.sel_registerName(b"UUID"))
+        uuid_str = msgSend(uuid_str, _objc.sel_registerName(b"UUIDString"))
 
         aggregate_device_dict = _ca.CFDictionaryCreateMutable(_ffi.NULL, 0, _ffi.NULL, _ffi.NULL)
         _ca.CFDictionaryAddValue(aggregate_device_dict, cls.kAudioAggregateDeviceNameKey, cls.str_to_CFString(device_name))
@@ -447,7 +462,7 @@ class _CoreAudio:
         aggr_id = _ffi.new("UInt32*")
         status = _ca.AudioHardwareCreateAggregateDevice(aggregate_device_dict, aggr_id)
 
-        _objc.objc_msgSend(pool, _objc.sel_registerName(b"release"))
+        msgSend(pool, sel_release)
 
         if status == 0:
             cls.loopback_devices[aggr_id[0]] = {
@@ -455,12 +470,13 @@ class _CoreAudio:
                 "processes": valid_pids,
             }
             return aggr_id[0]
-        print(f"'AudioHardwareCreateAggregateDevice' Error Status: {status}")
+        print("'AudioHardwareCreateAggregateDevice' Error Status:", status)
         _ca.AudioHardwareDestroyProcessTap(tap_id[0])
 
     @classmethod
     def destroy_loopback_device(cls, aggr_id):
         if aggr_id not in cls.loopback_devices:
+            print("device id '{}' not found in loopback_devices".format(aggr_id))
             return
         _ca.AudioHardwareDestroyAggregateDevice(aggr_id)
         _ca.AudioHardwareDestroyProcessTap(cls.loopback_devices[aggr_id]["tap_id"])
