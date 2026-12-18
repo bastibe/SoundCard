@@ -14,7 +14,14 @@ import numpy
 _ffi = cffi.FFI()
 _package_dir, _ = os.path.split(__file__)
 with open(os.path.join(_package_dir, 'mediafoundation.py.h'), 'rt') as f:
-    _ffi.cdef(f.read())
+    _header = f.read()
+# WAVEFORMATEX and WAVEFORMATEXTENSIBLE are packed structs. Without pack=1,
+# cffi pads WAVEFORMATEX to 20 bytes and every field after it is off by two.
+_header_start, _header_rest = _header.split('// #pragma pack(push, 1)')
+_header_packed, _header_end = _header_rest.split('// #pragma pack(pop)')
+_ffi.cdef(_header_start)
+_ffi.cdef(_header_packed, pack=1)
+_ffi.cdef(_header_end)
 
 _ole32 = _ffi.dlopen('ole32')
 
@@ -333,6 +340,9 @@ class _PropVariant:
     def __init__(self):
         self.ptr = _ole32.CoTaskMemAlloc(_ffi.sizeof('PROPVARIANT'))
         self.ptr = _ffi.cast("PROPVARIANT *", self.ptr)
+        # same as PropVariantInit (VT_EMPTY), so that PropVariantClear
+        # is safe even if the PROPVARIANT never gets filled in:
+        _ffi.memmove(self.ptr, b'\0' * _ffi.sizeof('PROPVARIANT'), _ffi.sizeof('PROPVARIANT'))
 
     def __del__(self):
         hr = _ole32.PropVariantClear(self.ptr)
@@ -402,9 +412,11 @@ class _Device:
         _com.check_error(hr)
         if propvariant.ptr[0].vt != 65:
             raise RuntimeError('Property was expected to be a blob, but is not a blob')
-        pPropVariantBlob = _ffi.cast("BLOB_PROPVARIANT *", propvariant.ptr)
-        assert pPropVariantBlob[0].blob.cbSize == 40
-        waveformat = _ffi.cast("WAVEFORMATEX *", pPropVariantBlob[0].blob.pBlobData)
+        blob = propvariant.ptr[0].blob
+        # usually a WAVEFORMATEXTENSIBLE, but some drivers return a plain WAVEFORMATEX:
+        if blob.cbSize < _ffi.sizeof('WAVEFORMATEX'):
+            raise RuntimeError('Unexpected device format size {}'.format(blob.cbSize))
+        waveformat = _ffi.cast("WAVEFORMATEX *", blob.pBlobData)
         channels = waveformat[0].nChannels
         return channels
 
@@ -508,35 +520,34 @@ class _AudioClient:
         if blocksize is None:
             blocksize = self.deviceperiod[0]*samplerate
 
+        channels = len(set(self.channelmap))
+
+        # The mix format can be anything (not necessarily float32, not
+        # necessarily WAVEFORMATEXTENSIBLE). We only look at its speaker
+        # layout, and let WASAPI convert to float32 (AUTOCONVERTPCM below).
         ppMixFormat = _ffi.new('WAVEFORMATEXTENSIBLE**')
         hr = self._ptr[0][0].lpVtbl.GetMixFormat(self._ptr[0], ppMixFormat)
         _com.check_error(hr)
+        mixformat = ppMixFormat[0][0]
+        if (mixformat.Format.wFormatTag == 0xFFFE and mixformat.Format.cbSize >= 22
+                and mixformat.Format.nChannels == channels):
+            channelmask = mixformat.dwChannelMask
+        else:
+            # mono: front center, stereo: front left/right, otherwise unspecified
+            channelmask = {1: 0x4, 2: 0x3}.get(channels, 0)
+        _ole32.CoTaskMemFree(ppMixFormat[0])
 
-        # It's a WAVEFORMATEXTENSIBLE with room for KSDATAFORMAT_SUBTYPE_IEEE_FLOAT:
-        assert ppMixFormat[0][0].Format.wFormatTag == 0xFFFE
-        assert ppMixFormat[0][0].Format.cbSize == 22
-
-        # The data format is float32:
-        # These values were found empirically, and I don't know why they work.
-        # The program crashes if these values are different
-        assert ppMixFormat[0][0].SubFormat.Data1 == 0x100000
-        assert ppMixFormat[0][0].SubFormat.Data2 == 0x0080
-        assert ppMixFormat[0][0].SubFormat.Data3 == 0xaa00
-        assert [int(x) for x in ppMixFormat[0][0].SubFormat.Data4[0:4]] == [0, 56, 155, 113]
-        # the last four bytes seem to vary randomly
-
-        channels = len(set(self.channelmap))
-        channelmask = 0
-        for ch in self.channelmap:
-            channelmask |= 1<<ch
-        ppMixFormat[0][0].Format.nChannels=channels
-        ppMixFormat[0][0].Format.nSamplesPerSec=int(samplerate)
-        ppMixFormat[0][0].Format.nAvgBytesPerSec=int(samplerate) * channels * 4
-        ppMixFormat[0][0].Format.nBlockAlign=channels * 4
-        ppMixFormat[0][0].Format.wBitsPerSample=32
-        ppMixFormat[0][0].Samples=dict(wValidBitsPerSample=32)
-        # does not work:
-        # ppMixFormat[0][0].dwChannelMask=channelmask
+        waveformat = _ffi.new('WAVEFORMATEXTENSIBLE*')
+        waveformat.Format.wFormatTag = 0xFFFE # WAVE_FORMAT_EXTENSIBLE
+        waveformat.Format.nChannels = channels
+        waveformat.Format.nSamplesPerSec = int(samplerate)
+        waveformat.Format.nAvgBytesPerSec = int(samplerate) * channels * 4
+        waveformat.Format.nBlockAlign = channels * 4
+        waveformat.Format.wBitsPerSample = 32
+        waveformat.Format.cbSize = 22
+        waveformat.Samples.wValidBitsPerSample = 32
+        waveformat.dwChannelMask = channelmask
+        waveformat.SubFormat = _guidof("{00000003-0000-0010-8000-00AA00389B71}")[0] # KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
 
         if exclusive_mode:
             sharemode = _ole32.AUDCLNT_SHAREMODE_EXCLUSIVE
@@ -547,9 +558,8 @@ class _AudioClient:
         if isloopback:
             streamflags |= 0x00020000 #loopback
         bufferduration = int(blocksize/samplerate * 10000000) # in hecto-nanoseconds (1000_000_0)
-        hr = self._ptr[0][0].lpVtbl.Initialize(self._ptr[0], sharemode, streamflags, bufferduration, 0, ppMixFormat[0], _ffi.NULL)
+        hr = self._ptr[0][0].lpVtbl.Initialize(self._ptr[0], sharemode, streamflags, bufferduration, 0, waveformat, _ffi.NULL)
         _com.check_error(hr)
-        _ole32.CoTaskMemFree(ppMixFormat[0])
 
         # save samplerate for later
         self.samplerate = samplerate
