@@ -95,13 +95,23 @@ typedef struct IPropertyStore IPropertyStore;
 typedef struct tag_inner_PROPVARIANT PROPVARIANT;
 // shared/wtypes.h
 typedef unsigned short VARTYPE;
+// shared/WTypesbase.h
+typedef struct tagBLOB {
+    ULONG cbSize;
+    BYTE *pBlobData;
+} BLOB;
 // um/propidl.h
+// The union must be as large as the real one (16 bytes on 64-bit, e.g. BLOB),
+// since GetValue writes a full PROPVARIANT.
 struct tag_inner_PROPVARIANT {
     VARTYPE vt;
     WORD wReserved1;
     WORD wReserved2;
     WORD wReserved3;
-    void * data;
+    union {
+        void * data;
+        BLOB blob;
+    };
 };
 void PropVariantInit(PROPVARIANT *p);
 HRESULT PropVariantClear(PROPVARIANT *p);
@@ -144,22 +154,9 @@ struct IPropertyStore {
     const struct IPropertyStoreVtbl *lpVtbl;
 };
 
-// shared/WTypesbase.h
-typedef struct tagBLOB {
-    ULONG cbSize;
-    BYTE *pBlobData;
-} BLOB;
-
-
-typedef struct tag_inner_BLOB_PROPVARIANT BLOB_PROPVARIANT;
-struct tag_inner_BLOB_PROPVARIANT {
-    VARTYPE vt;
-    WORD wReserved1;
-    WORD wReserved2;
-    WORD wReserved3;
-    BLOB blob;
-};
-
+// shared/mmreg.h declares these under #pragma pack(1); mediafoundation.py
+// cdefs the part between the markers with pack=1.
+// #pragma pack(push, 1)
 typedef struct WAVEFORMATEX {
     WORD    wFormatTag;        /* format type */
     WORD    nChannels;         /* number of channels (i.e. mono, stereo...) */
@@ -182,6 +179,7 @@ typedef struct {
                                         /* present in stream  */
     GUID            SubFormat;
 } WAVEFORMATEXTENSIBLE, *PWAVEFORMATEXTENSIBLE;
+// #pragma pack(pop)
 
 // um/AudioSessionTypes.h
 typedef enum _AUDCLNT_SHAREMODE
